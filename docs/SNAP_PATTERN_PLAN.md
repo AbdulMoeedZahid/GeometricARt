@@ -29,7 +29,7 @@ Order of importance: F1 + F2 working in the Editor, then R1, then F3. If time ru
 
 ## 2. How the project works today (read this instead of the code)
 
-**Stack:** Unity 6000.5.10f1, URP 17.5, AR Foundation 6.5 with ARKit (iOS) and ARCore (Android) providers, Input System 1.20, uGUI built at runtime. Teammates build for iPhone on a Mac. **Luis works on Windows and tests on an Android phone; he does no Apple/iOS work.** All runtime code uses cross-platform AR Foundation APIs. Android setup and build: `docs/BUILD_ANDROID.md` (menus **GeoART > Setup > 3. Configure Android AR Project** and **GeoART > Build > Build and Run on Android Phone**). Android renders with Vulkan first + GLES3 fallback and needs `ARCommandBufferSupportRendererFeature` on the URP renderers (already added).
+**Stack:** Unity 6000.5.10f1, URP 17.5, AR Foundation 6.7 with ARKit (iOS) and ARCore (Android) providers, Input System 1.20, uGUI built at runtime. Teammates build for iPhone on a Mac. **Luis works on Windows and tests on an Android phone; he does no Apple/iOS work.** All runtime code uses cross-platform AR Foundation APIs. Android setup and build: `docs/BUILD_ANDROID.md` (menus **GeoART > Setup > 3. Configure Android AR Project** and **GeoART > Build > Build and Run on Android Phone**). Android renders with Vulkan first + GLES3 fallback and needs `ARCommandBufferSupportRendererFeature` on the URP renderers (already added).
 
 **Assemblies (`Assets/GeoART/`):**
 

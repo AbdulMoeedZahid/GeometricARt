@@ -69,7 +69,7 @@ namespace GeoART.ARBoard
         CornerPickerView cornerView;
         [SerializeField, Tooltip("Dev: append each corner tap's surface and lock changes to placement_trace.txt in " +
                                  "persistentDataPath (PlacementTrace). Events only, never per frame.")]
-        bool writePlacementTrace = true;
+        bool writePlacementTrace;
 
         const float ActionIssueSeconds = 3f;
         const float TrackingGraceSeconds = 1f;
