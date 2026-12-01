@@ -88,6 +88,9 @@ namespace GeoART.ARBoard
         readonly CornerPickSession _picker = new CornerPickSession();
         readonly WallEstimator _wall = new WallEstimator();
         ARPlane _candidatePlane, _lockedPlane;
+        SurfaceSource _candidateSource;
+        SurfaceHit _tableHit, _wallHit;   // this frame's nearest table and wall on the centre ray (AcquireSurface)
+        ARPlane _tablePlane, _wallPlane;
         Pose _aimPose;
         bool _aimValid, _tracking;
         float _sideMeters;
@@ -476,50 +479,76 @@ namespace GeoART.ARBoard
         {
             hit = normal = default;
             plane = null;
+            _tableHit = _wallHit = default;
+            _tablePlane = _wallPlane = null;
 
+            // The nearest table and the nearest wall on the ray, each from its polygon first, else its extension.
             if (raycastManager != null)
             {
                 var center = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
                 if (raycastManager.Raycast(center, s_Hits, TrackableType.PlaneWithinPolygon))
                 {
-                    foreach (var h in s_Hits)
+                    foreach (var h in s_Hits)   // sorted by distance
                     {
                         var p = h.trackable as ARPlane;
                         if (p == null && planeManager != null) p = planeManager.GetPlane(h.trackableId);
                         if (p == null || !Allowed(p)) continue;   // table only unless vertical surfaces are enabled (D-09, D8)
-                        hit = h.pose.position;
-                        normal = p.normal;
-                        plane = p;
-                        return true;
+                        bool vertical = p.alignment == PlaneAlignment.Vertical;
+                        if (vertical ? _wallPlane != null : _tablePlane != null) continue;
+                        var found = SurfaceHit.On(SurfaceSource.Polygon, ray, h.pose.position, p.normal);
+                        if (vertical) { _wallHit = found; _wallPlane = p; }
+                        else { _tableHit = found; _tablePlane = p; }
+                        if (_tablePlane != null && (_wallPlane != null || !allowVerticalSurfaces)) break;
                     }
                 }
             }
 
             if (planeManager != null)
             {
-                float bestT = float.MaxValue;
-                foreach (var p in planeManager.trackables)
-                {
-                    if (p.trackingState != TrackingState.Tracking || p.subsumedBy != null || !Allowed(p)) continue;
-                    // Tables: extension in Corners mode only, as before. Walls: in both modes (their polygons are small).
-                    if (!allowExtension && p.alignment != PlaneAlignment.Vertical) continue;
-                    Plane infinite = p.infinitePlane;
-                    if (Mathf.Abs(Vector3.Dot(ray.direction, infinite.normal)) < CornerPickSession.MinAimCos) continue;
-                    if (!infinite.Raycast(ray, out float t) || t <= 0f || t > CornerPickSession.MaxAimDistance || t >= bestT) continue;
-                    Vector3 point = ray.GetPoint(t);
-                    float reach = Mathf.Max(p.extents.x, p.extents.y) +
-                                  (p.alignment == PlaneAlignment.Vertical ? WallExtensionMargin : PlaneExtensionMargin);
-                    if ((point - p.center).sqrMagnitude > reach * reach) continue;
-                    bestT = t;
-                    hit = point;
-                    normal = p.normal;
-                    plane = p;
-                }
-                if (plane != null) return true;
+                // Tables: extension in Corners mode only, as before. Walls: in both modes (their polygons are small).
+                if (_tablePlane == null && allowExtension) _tablePlane = NearestExtension(ray, false, out _tableHit);
+                if (_wallPlane == null && allowVerticalSurfaces) _wallPlane = NearestExtension(ray, true, out _wallHit);
+            }
+
+            if (SurfaceChoice.PreferWall(_tableHit, _wallHit))
+            {
+                _candidateSource = _wallHit.Source;
+                hit = _wallHit.Point;
+                normal = _wallHit.Normal;
+                plane = _wallPlane;
+                return true;
+            }
+            if (_tableHit.Found)
+            {
+                _candidateSource = _tableHit.Source;
+                hit = _tableHit.Point;
+                normal = _tableHit.Normal;
+                plane = _tablePlane;
+                return true;
             }
 
             // No detected plane: a wall estimated from feature points (vertical surfaces only, never tables).
-            return allowVerticalSurfaces && TryEstimateWall(ray, out hit, out normal);
+            bool estimated = allowVerticalSurfaces && TryEstimateWall(ray, out hit, out normal);
+            _candidateSource = estimated ? SurfaceSource.EstimatedWall : SurfaceSource.None;
+            return estimated;
+        }
+
+        /// <summary>The tracked table (or wall) plane whose infinite extension the ray hits first, close to the plane.</summary>
+        ARPlane NearestExtension(Ray ray, bool vertical, out SurfaceHit found)
+        {
+            found = default;
+            ARPlane best = null;
+            foreach (var p in planeManager.trackables)
+            {
+                if (p.trackingState != TrackingState.Tracking || p.subsumedBy != null || !Allowed(p)) continue;
+                if ((p.alignment == PlaneAlignment.Vertical) != vertical) continue;
+                float reach = Mathf.Max(p.extents.x, p.extents.y) + (vertical ? WallExtensionMargin : PlaneExtensionMargin);
+                if (!SurfaceChoice.TryExtensionHit(ray, p.infinitePlane, p.center, reach, out float t, out Vector3 point)) continue;
+                if (best != null && t >= found.Distance) continue;
+                found = new SurfaceHit { Source = SurfaceSource.Extension, Distance = t, Point = point, Normal = p.normal };
+                best = p;
+            }
+            return best;
         }
 
         /// <summary>
