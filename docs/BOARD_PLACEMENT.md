@@ -60,6 +60,13 @@ How a wall is found (so it starts as reliably as a table): ARKit/ARCore detect v
 2. A detected wall plane's extension, in both modes (wall polygons are small; for tables this stays Corners-only, as before).
 3. A wall **estimated from feature points** (`WallEstimator`), with a wider search when points are sparse, and **remembered walls** for plain areas (see Limits): points in a cone around the **+** are fitted with a vertical plane (RANSAC, then least squares), filtered over time and held through short gaps. It only ever returns vertical surfaces and rejects floors, table tops, clutter, posts and door frames, so tables are unaffected. Once a corner is picked on an estimated wall, the wall switches to ARKit/ARCore's detected plane as soon as one appears there.
 
+Tables and walls under the **+** are found separately (each from its polygon first, else its extension) and the **nearer one along the view** is used, with two rules (`SurfaceChoice.PreferWall`):
+
+- A wall that the view only reaches **after passing the table's plane** is below the table top, hidden by the table, so the table is used. This matters on a desk against a wall: a paper corner off the desk polygon (white paper is textureless) used to let the view go on under the desk top into the wall polygon, which ARKit keeps from farther away. Corner 1 then locked on the wall and the edge to the next corner stood up off the table. Tables now behave as they did before wall support.
+- A wall's extension (off its polygon) never beats a table polygon, the surface ARKit actually sees there.
+
+A wall above the desk still wins when aimed at from above, because it is in front of the desk's extension.
+
 An `ARPointCloudManager` (no visuals) supplies the feature points. `SceneBuilder` adds it, and `ARBoardSpace` adds one at runtime if the scene has none. Like plane detection, it is switched off once the board is placed and on again with **Re-place board**.
 
 On walls, the "Hold steady" check allows about 0.9° of hand tremor (8 mm at 0.5 m, 16 mm at 1 m, 24 mm at 1.5 m), because walls are aimed at from farther away. Tables keep the fixed 8 mm.
@@ -85,13 +92,21 @@ Limits:
 
 ### Checks
 
-- EditMode (Unity GUI: Window > General > Test Runner > EditMode > Run All): `BoardGeometryTests`, `CornerRectFitTests`, `CornerPickSessionTests`, `WallEstimatorTests`.
+- EditMode (Unity GUI: Window > General > Test Runner > EditMode > Run All): `BoardGeometryTests`, `CornerRectFitTests`, `CornerPickSessionTests`, `WallEstimatorTests`, `SurfaceChoiceTests`.
 - Pure math without Unity, on the Mac:
   ```bash
   cd "/Users/root1/Desktop/Undergraduate Degree/Fall 26/CAP 4111/GeometricARt" && DOTNET_CLI_HOME=$HOME/GeoARtTmp/dotnethome DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 /Applications/Unity/Hub/Editor/6000.5.10f1/Unity.app/Contents/Resources/Scripting/DotNetSdk/dotnet run --project tools/mathcheck -c Release
   ```
 - iOS player scripts compile check, without building a player: `-executeMethod GeoART.EditorTools.PlayerScriptCheck.CompileIOSBatch` (menu GeoART/Build/Check iOS Player Scripts).
 - The device checklist is in `CORNER_PLACEMENT_PLAN.md`, section 7 (C-01 to C-14).
+
+### Placement trace (dev)
+
+`ARBoardSpace.writePlacementTrace` (on for now; turn it off on `BoardRoot.prefab` for release) appends events to `placement_trace.txt` in the app's Documents folder: every corner tap (corner 1: the chosen source, `Polygon`, `Extension` or `EstimatedWall`, and the table and wall candidates with their distances, alignments and normals; every tap: the picker plane), locked-plane changes while picking, the surfaces the **+** switched between before a tap, undo, clear and placement. Nothing is written per frame. Pull it from the iPhone:
+
+```bash
+xcrun devicectl device copy from --device 00008120-000414810C78C01E --domain-type appDataContainer --domain-identifier edu.usf.cap4111.geometricart --source Documents/placement_trace.txt --destination ~/GeoARtTmp/placement_trace.txt
+```
 
 ## iOS build note: ARKit loader define
 
