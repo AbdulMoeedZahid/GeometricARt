@@ -21,11 +21,20 @@ namespace GeoART.BoardRender
         /// <summary>Distance along the view ray, metres.</summary>
         public float Distance;
         public Vector3 Point, Normal;
+        /// <summary>-cos(view ray, normal): positive when the view comes onto the surface's front (a table from above).</summary>
+        public float Facing;
 
         public bool Found => Source != SurfaceSource.None;
 
-        public static SurfaceHit On(SurfaceSource source, Ray ray, Vector3 point, Vector3 normal) =>
-            new SurfaceHit { Source = source, Distance = Vector3.Dot(point - ray.origin, ray.direction.normalized), Point = point, Normal = normal };
+        public static SurfaceHit On(SurfaceSource source, Ray ray, Vector3 point, Vector3 normal)
+        {
+            Vector3 dir = ray.direction.normalized;
+            return new SurfaceHit
+            {
+                Source = source, Distance = Vector3.Dot(point - ray.origin, dir), Point = point, Normal = normal,
+                Facing = -Vector3.Dot(dir, normal.normalized),
+            };
+        }
     }
 
     /// <summary>
@@ -56,14 +65,16 @@ namespace GeoART.BoardRender
         /// paper is textureless), so the ray goes on under the desk top into the wall polygon, which ARKit keeps from
         /// farther away. Taking that wall locked corner 1 on it, and the edges to the next corners stood up off the
         /// table. A wall in front still wins (above the desk, aimed downward), except that a wall's extension never
-        /// beats a table polygon (the surface ARKit actually sees there), as before.
+        /// beats a table polygon (the surface ARKit actually sees there), as before. Seen from below (a shelf top above
+        /// the phone), a table's plane hides nothing above it: polygons first, then the nearer, as before.
         /// </summary>
         public static bool PreferWall(in SurfaceHit table, in SurfaceHit wall)
         {
             if (!wall.Found) return false;
             if (!table.Found) return true;
-            if (wall.Distance >= table.Distance) return false;
-            return wall.Source == SurfaceSource.Polygon || table.Source != SurfaceSource.Polygon;
+            bool wallPolygon = wall.Source == SurfaceSource.Polygon, tablePolygon = table.Source == SurfaceSource.Polygon;
+            if (wall.Distance < table.Distance) return wallPolygon || !tablePolygon;
+            return table.Facing <= 0f && wallPolygon && !tablePolygon;
         }
     }
 }

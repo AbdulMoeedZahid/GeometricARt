@@ -35,7 +35,7 @@ namespace GeoART.Tests
             if (!SurfaceChoice.TryExtensionHit(ray, plane, DeskCenter, Mathf.Max(DeskExtents.x, DeskExtents.z) + TableMargin,
                                                out float t, out Vector3 point))
                 return default;
-            return new SurfaceHit { Source = onPolygon ? SurfaceSource.Polygon : SurfaceSource.Extension, Distance = t, Point = point, Normal = Vector3.up };
+            return SurfaceHit.On(onPolygon ? SurfaceSource.Polygon : SurfaceSource.Extension, ray, point, Vector3.up);
         }
 
         /// <summary>Wall: its polygon if the ray crosses it there, else the extension.</summary>
@@ -51,7 +51,7 @@ namespace GeoART.Tests
             }
             float reach = Mathf.Max(WallHalfWidth, (WallTop - WallBottom) * 0.5f) + WallMargin;
             if (!SurfaceChoice.TryExtensionHit(ray, plane, WallCenter, reach, out t, out Vector3 point)) return default;
-            return new SurfaceHit { Source = SurfaceSource.Extension, Distance = t, Point = point, Normal = normal };
+            return SurfaceHit.On(SurfaceSource.Extension, ray, point, normal);
         }
 
         static SurfaceHit Choose(Ray ray, bool deskPolygon = false)
@@ -161,9 +161,27 @@ namespace GeoART.Tests
             Assert.That(chosen.Normal, Is.EqualTo(Vector3.back));
         }
 
+        [Test]
+        public void WallAboveAShelfAboveThePhone_AimedUpward_TakesTheWall()
+        {
+            // A shelf top (upward plane) at 1.25 m in front of the wall, seen earlier from above; the phone is below it.
+            var shelfCenter = new Vector3(0f, 1.25f, 0.45f);
+            var cam = new Vector3(0f, 1.10f, -0.30f);
+            var onWall = new Vector3(0f, 1.40f, WallZ);
+            var ray = RayTo(cam, onWall);
+            Assert.IsTrue(SurfaceChoice.TryExtensionHit(ray, new Plane(Vector3.up, shelfCenter), shelfCenter, 0.4f + TableMargin,
+                                                        out _, out Vector3 point));
+            SurfaceHit shelf = SurfaceHit.On(SurfaceSource.Extension, ray, point, Vector3.up), wall = Wall(ray);
+            Assert.Less(shelf.Distance, wall.Distance, "the ray crosses the shelf's plane first, from below");
+            Assert.Less(shelf.Facing, 0f);
+            Assert.AreEqual(SurfaceSource.Polygon, wall.Source);
+            Assert.IsTrue(SurfaceChoice.PreferWall(shelf, wall), "polygons first, as before");
+        }
+
         // ---------- the rule itself ----------
 
-        static SurfaceHit Hit(SurfaceSource source, float distance) => new SurfaceHit { Source = source, Distance = distance };
+        static SurfaceHit Hit(SurfaceSource source, float distance, float facing = 0.7f) =>
+            new SurfaceHit { Source = source, Distance = distance, Facing = facing };
 
         [Test]
         public void PreferWall_OnlyOneFound_TakesThatOne()
@@ -180,6 +198,14 @@ namespace GeoART.Tests
             foreach (var tableSource in new[] { SurfaceSource.Polygon, SurfaceSource.Extension })
                 foreach (var wallSource in new[] { SurfaceSource.Polygon, SurfaceSource.Extension })
                     Assert.IsFalse(SurfaceChoice.PreferWall(Hit(tableSource, 0.4f), Hit(wallSource, 0.6f)), $"{tableSource} / {wallSource}");
+        }
+
+        [Test]
+        public void PreferWall_WallBehindATablePlaneSeenFromBelow_PolygonsFirstAsBefore()
+        {
+            Assert.IsTrue(SurfaceChoice.PreferWall(Hit(SurfaceSource.Extension, 0.4f, -0.5f), Hit(SurfaceSource.Polygon, 0.6f)));
+            Assert.IsFalse(SurfaceChoice.PreferWall(Hit(SurfaceSource.Polygon, 0.4f, -0.5f), Hit(SurfaceSource.Polygon, 0.6f)));
+            Assert.IsFalse(SurfaceChoice.PreferWall(Hit(SurfaceSource.Extension, 0.4f, -0.5f), Hit(SurfaceSource.Extension, 0.6f)));
         }
 
         [Test]

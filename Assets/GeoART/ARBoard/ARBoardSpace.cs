@@ -568,7 +568,7 @@ namespace GeoART.ARBoard
                 float reach = Mathf.Max(p.extents.x, p.extents.y) + (vertical ? WallExtensionMargin : PlaneExtensionMargin);
                 if (!SurfaceChoice.TryExtensionHit(ray, p.infinitePlane, p.center, reach, out float t, out Vector3 point)) continue;
                 if (best != null && t >= found.Distance) continue;
-                found = new SurfaceHit { Source = SurfaceSource.Extension, Distance = t, Point = point, Normal = p.normal };
+                found = SurfaceHit.On(SurfaceSource.Extension, ray, point, p.normal);
                 best = p;
             }
             return best;
