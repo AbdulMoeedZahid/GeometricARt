@@ -3,7 +3,7 @@
 The app was iPhone-only (ARKit). Android support adds Google's ARCore next to it; the iOS build is unchanged.
 
 ## What was added
-- `Packages/manifest.json`: `com.unity.xr.arcore` 6.5.0 (same version as AR Foundation and ARKit).
+- `Packages/manifest.json`: `com.unity.xr.arcore` 6.7.1 (same version as AR Foundation and ARKit).
 - `Assets/Editor/Build/AndroidSetup.cs`: menu **GeoART > Setup > 3. Configure Android AR Project** (re-runnable). Android
   only: bundle id `edu.usf.cap4111.geometricart`, IL2CPP, ARM64, min API 29 (Android 10; ARCore Required with Vulkan refuses to build below it), ARCore loader enabled for
   Android in XR Plug-in Management, ARCore **Required** (depth optional).

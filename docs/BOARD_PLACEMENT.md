@@ -102,7 +102,7 @@ Limits:
 
 ### Placement trace (dev)
 
-`ARBoardSpace.writePlacementTrace` (on for now; turn it off on `BoardRoot.prefab` for release) appends events to `placement_trace.txt` in the app's Documents folder: every corner tap (corner 1: the chosen source, `Polygon`, `Extension` or `EstimatedWall`, and the table and wall candidates with their distances, alignments and normals; every tap: the picker plane), locked-plane changes while picking, the surfaces the **+** switched between before a tap, undo, clear and placement. Nothing is written per frame. Pull it from the iPhone:
+`ARBoardSpace.writePlacementTrace` (off by default; turn it on on `BoardRoot.prefab` to debug placement on a phone) appends events to `placement_trace.txt` in the app's Documents folder: every corner tap (corner 1: the chosen source, `Polygon`, `Extension` or `EstimatedWall`, and the table and wall candidates with their distances, alignments and normals; every tap: the picker plane), locked-plane changes while picking, the surfaces the **+** switched between before a tap, undo, clear and placement. Nothing is written per frame. Pull it from the iPhone:
 
 ```bash
 xcrun devicectl device copy from --device 00008120-000414810C78C01E --domain-type appDataContainer --domain-identifier edu.usf.cap4111.geometricart --source Documents/placement_trace.txt --destination ~/GeoARtTmp/placement_trace.txt
