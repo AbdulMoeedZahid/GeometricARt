@@ -471,9 +471,11 @@ namespace GeoART.ARBoard
         }
 
         /// <summary>
-        /// Surface under the screen centre: ARKit polygon raycast first; if that misses, the nearest tracked plane whose
-        /// infinite extension the ray hits close to the plane (tables: Corners mode only; walls: both modes); and last,
-        /// for walls only, a vertical plane estimated from feature points (walls are detected late by ARKit/ARCore).
+        /// Surface under the screen centre. The nearest table and the nearest wall on the ray are found separately, each
+        /// from the ARKit polygon raycast first, else the nearest tracked plane whose infinite extension the ray hits
+        /// close to the plane (tables: Corners mode only; walls: both modes). SurfaceChoice.PreferWall takes the wall
+        /// only if it is in front of the table, so a wall behind or under the desk top never takes a paper corner off the
+        /// desk polygon. Last, for walls only, a vertical plane estimated from feature points (walls are detected late).
         /// </summary>
         bool AcquireSurface(Ray ray, bool allowExtension, out Vector3 hit, out Vector3 normal, out ARPlane plane)
         {

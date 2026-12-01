@@ -50,16 +50,20 @@ namespace GeoART.BoardRender
         }
 
         /// <summary>
-        /// True if the crosshair is on <paramref name="wall"/> rather than <paramref name="table"/>: polygon hits come
-        /// first (the nearer one), then the nearer extension.
+        /// True if the crosshair is on <paramref name="wall"/> rather than <paramref name="table"/>. The wall must be in
+        /// front of the table on the ray: a wall the ray reaches only after crossing the table's plane is below the table
+        /// top, hidden by it. That happens on a desk against a wall: the paper corner is off the desk polygon (white
+        /// paper is textureless), so the ray goes on under the desk top into the wall polygon, which ARKit keeps from
+        /// farther away. Taking that wall locked corner 1 on it, and the edges to the next corners stood up off the
+        /// table. A wall in front still wins (above the desk, aimed downward), except that a wall's extension never
+        /// beats a table polygon (the surface ARKit actually sees there), as before.
         /// </summary>
         public static bool PreferWall(in SurfaceHit table, in SurfaceHit wall)
         {
             if (!wall.Found) return false;
             if (!table.Found) return true;
-            bool tablePolygon = table.Source == SurfaceSource.Polygon, wallPolygon = wall.Source == SurfaceSource.Polygon;
-            if (wallPolygon != tablePolygon) return wallPolygon;
-            return wall.Distance < table.Distance;
+            if (wall.Distance >= table.Distance) return false;
+            return wall.Source == SurfaceSource.Polygon || table.Source != SurfaceSource.Polygon;
         }
     }
 }
