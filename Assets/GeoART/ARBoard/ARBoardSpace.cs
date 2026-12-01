@@ -67,6 +67,9 @@ namespace GeoART.ARBoard
         bool allowVerticalSurfaces = true;
         [SerializeField, Tooltip("Child holding CornerPickerView; drawn while picking corners.")]
         CornerPickerView cornerView;
+        [SerializeField, Tooltip("Dev: append each corner tap's surface and lock changes to placement_trace.txt in " +
+                                 "persistentDataPath (PlacementTrace). Events only, never per frame.")]
+        bool writePlacementTrace = true;
 
         const float ActionIssueSeconds = 3f;
         const float TrackingGraceSeconds = 1f;
@@ -77,6 +80,7 @@ namespace GeoART.ARBoard
         const float MinPointConfidence = 0.2f;       // ARCore feature point confidence (ARKit has none)
         const float AdoptPlaneDistance = 0.05f;      // an estimated wall upgrades to a detected plane this close...
         static readonly float s_AdoptPlaneCos = Mathf.Cos(10f * Mathf.Deg2Rad);   // ...and this parallel
+        static readonly float s_TraceTurnCos = Mathf.Cos(2f * Mathf.Deg2Rad);     // trace a picker plane that turns more
 
         static readonly List<ARRaycastHit> s_Hits = new List<ARRaycastHit>();
 
@@ -88,6 +92,9 @@ namespace GeoART.ARBoard
         readonly CornerPickSession _picker = new CornerPickSession();
         readonly WallEstimator _wall = new WallEstimator();
         ARPlane _candidatePlane, _lockedPlane;
+        SurfaceSource _candidateSource;
+        SurfaceHit _tableHit, _wallHit;   // this frame's nearest table and wall on the centre ray (AcquireSurface)
+        ARPlane _tablePlane, _wallPlane;
         Pose _aimPose;
         bool _aimValid, _tracking;
         float _sideMeters;
@@ -97,6 +104,13 @@ namespace GeoART.ARBoard
         RectFrame _previewFrame;
         bool _previewValid;
         bool _vertical;   // the surface being aimed at, picked on, or placed on is vertical
+
+        readonly PlacementTrace _trace = new PlacementTrace();
+        SurfaceSource _tracedSource;
+        ARPlane _tracedCandidate, _tracedLocked;
+        bool _tracedLockedAlive;
+        string _tracedLockedText;   // described while alive: a plane ARKit removed can no longer describe itself
+        Vector3 _tracedPickerNormal;
 
         CornerIssue _actionIssue;
         int _actionIssueCorner = -1;
@@ -171,6 +185,7 @@ namespace GeoART.ARBoard
         {
             // The world origin can move while the app is in the background, so picked corners are no longer valid.
             if (paused) _wall.Clear();
+            if (paused) _trace.Flush();
             if (paused && !IsPlaced && _picker.CornerCount > 0)
             {
                 ClearCorners();
@@ -356,6 +371,7 @@ namespace GeoART.ARBoard
                     SetActionIssue(_picker.LastActionIssue, _picker.LastActionIssueCorner);
                 }
             }
+            if (writePlacementTrace) TraceTap(added);
             RaiseCornersChanged();
             return added;
         }
@@ -367,12 +383,14 @@ namespace GeoART.ARBoard
             _previewValid = false;
             ClearActionIssue();
             if (_picker.CornerCount == 0) Unlock();
+            if (writePlacementTrace) TraceEvent($"undo -> {_picker.CornerCount} corners");
             RaiseCornersChanged();
         }
 
         public void ClearCorners()
         {
             if (IsPlaced) return;
+            if (writePlacementTrace && _picker.CornerCount > 0) TraceEvent($"clear {_picker.CornerCount} corners");
             _picker.Clear();
             _previewValid = false;
             ClearActionIssue();
@@ -384,6 +402,10 @@ namespace GeoART.ARBoard
         {
             if (!CanConfirm) return false;
             if (!_picker.TryGetPlacement(TowardTopNow(), liftMeters, out Pose pose, out RectFrame frame)) return false;
+            if (writePlacementTrace)
+                TraceEvent(FormattableString.Invariant($"placed n={PlacementTrace.V(pose.rotation * Vector3.up)} ") +
+                           FormattableString.Invariant($"{frame.Width * 100:0.0} x {frame.Height * 100:0.0} cm ") +
+                           $"locked=[{PlacementTrace.Describe(_lockedPlane)}]");
             PlaceBoard(pose, (float)frame.SquareSide, (float)frame.Width, (float)frame.Height);
             return true;
         }
@@ -421,6 +443,7 @@ namespace GeoART.ARBoard
                 _vertical = BoardGeometry.IsVerticalNormal(normal);
             }
             else _vertical = false;
+            if (writePlacementTrace && corners) TraceAimChange();
 
             if (!corners)
             {
@@ -455,6 +478,7 @@ namespace GeoART.ARBoard
                 _picker.SetPlane(_lockedPlane.transform.position, _lockedPlane.normal);   // same plane as infinitePlane
             _picker.UpdateAim(centerRay);
             _vertical = BoardGeometry.IsVerticalNormal(_picker.PlaneNormal);
+            if (writePlacementTrace) TraceLockChange();
 
             _previewValid = _picker.CornerCount == CornerPickSession.RequiredCorners && _picker.HasValidFit &&
                             _picker.TryGetPlacement(TowardTopNow(), liftMeters, out _, out _previewFrame);
@@ -468,58 +492,86 @@ namespace GeoART.ARBoard
         }
 
         /// <summary>
-        /// Surface under the screen centre: ARKit polygon raycast first; if that misses, the nearest tracked plane whose
-        /// infinite extension the ray hits close to the plane (tables: Corners mode only; walls: both modes); and last,
-        /// for walls only, a vertical plane estimated from feature points (walls are detected late by ARKit/ARCore).
+        /// Surface under the screen centre. The nearest table and the nearest wall on the ray are found separately, each
+        /// from the ARKit polygon raycast first, else the nearest tracked plane whose infinite extension the ray hits
+        /// close to the plane (tables: Corners mode only; walls: both modes). SurfaceChoice.PreferWall takes the wall
+        /// only if it is in front of the table, so a wall behind or under the desk top never takes a paper corner off the
+        /// desk polygon. Last, for walls only, a vertical plane estimated from feature points (walls are detected late).
         /// </summary>
         bool AcquireSurface(Ray ray, bool allowExtension, out Vector3 hit, out Vector3 normal, out ARPlane plane)
         {
             hit = normal = default;
             plane = null;
+            _tableHit = _wallHit = default;
+            _tablePlane = _wallPlane = null;
 
+            // The nearest table and the nearest wall on the ray, each from its polygon first, else its extension.
             if (raycastManager != null)
             {
                 var center = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
                 if (raycastManager.Raycast(center, s_Hits, TrackableType.PlaneWithinPolygon))
                 {
-                    foreach (var h in s_Hits)
+                    foreach (var h in s_Hits)   // sorted by distance
                     {
                         var p = h.trackable as ARPlane;
                         if (p == null && planeManager != null) p = planeManager.GetPlane(h.trackableId);
                         if (p == null || !Allowed(p)) continue;   // table only unless vertical surfaces are enabled (D-09, D8)
-                        hit = h.pose.position;
-                        normal = p.normal;
-                        plane = p;
-                        return true;
+                        bool vertical = p.alignment == PlaneAlignment.Vertical;
+                        if (vertical ? _wallPlane != null : _tablePlane != null) continue;
+                        var found = SurfaceHit.On(SurfaceSource.Polygon, ray, h.pose.position, p.normal);
+                        if (vertical) { _wallHit = found; _wallPlane = p; }
+                        else { _tableHit = found; _tablePlane = p; }
+                        if (_tablePlane != null && (_wallPlane != null || !allowVerticalSurfaces)) break;
                     }
                 }
             }
 
             if (planeManager != null)
             {
-                float bestT = float.MaxValue;
-                foreach (var p in planeManager.trackables)
-                {
-                    if (p.trackingState != TrackingState.Tracking || p.subsumedBy != null || !Allowed(p)) continue;
-                    // Tables: extension in Corners mode only, as before. Walls: in both modes (their polygons are small).
-                    if (!allowExtension && p.alignment != PlaneAlignment.Vertical) continue;
-                    Plane infinite = p.infinitePlane;
-                    if (Mathf.Abs(Vector3.Dot(ray.direction, infinite.normal)) < CornerPickSession.MinAimCos) continue;
-                    if (!infinite.Raycast(ray, out float t) || t <= 0f || t > CornerPickSession.MaxAimDistance || t >= bestT) continue;
-                    Vector3 point = ray.GetPoint(t);
-                    float reach = Mathf.Max(p.extents.x, p.extents.y) +
-                                  (p.alignment == PlaneAlignment.Vertical ? WallExtensionMargin : PlaneExtensionMargin);
-                    if ((point - p.center).sqrMagnitude > reach * reach) continue;
-                    bestT = t;
-                    hit = point;
-                    normal = p.normal;
-                    plane = p;
-                }
-                if (plane != null) return true;
+                // Tables: extension in Corners mode only, as before. Walls: in both modes (their polygons are small).
+                if (_tablePlane == null && allowExtension) _tablePlane = NearestExtension(ray, false, out _tableHit);
+                if (_wallPlane == null && allowVerticalSurfaces) _wallPlane = NearestExtension(ray, true, out _wallHit);
+            }
+
+            if (SurfaceChoice.PreferWall(_tableHit, _wallHit))
+            {
+                _candidateSource = _wallHit.Source;
+                hit = _wallHit.Point;
+                normal = _wallHit.Normal;
+                plane = _wallPlane;
+                return true;
+            }
+            if (_tableHit.Found)
+            {
+                _candidateSource = _tableHit.Source;
+                hit = _tableHit.Point;
+                normal = _tableHit.Normal;
+                plane = _tablePlane;
+                return true;
             }
 
             // No detected plane: a wall estimated from feature points (vertical surfaces only, never tables).
-            return allowVerticalSurfaces && TryEstimateWall(ray, out hit, out normal);
+            bool estimated = allowVerticalSurfaces && TryEstimateWall(ray, out hit, out normal);
+            _candidateSource = estimated ? SurfaceSource.EstimatedWall : SurfaceSource.None;
+            return estimated;
+        }
+
+        /// <summary>The tracked table (or wall) plane whose infinite extension the ray hits first, close to the plane.</summary>
+        ARPlane NearestExtension(Ray ray, bool vertical, out SurfaceHit found)
+        {
+            found = default;
+            ARPlane best = null;
+            foreach (var p in planeManager.trackables)
+            {
+                if (p.trackingState != TrackingState.Tracking || p.subsumedBy != null || !Allowed(p)) continue;
+                if ((p.alignment == PlaneAlignment.Vertical) != vertical) continue;
+                float reach = Mathf.Max(p.extents.x, p.extents.y) + (vertical ? WallExtensionMargin : PlaneExtensionMargin);
+                if (!SurfaceChoice.TryExtensionHit(ray, p.infinitePlane, p.center, reach, out float t, out Vector3 point)) continue;
+                if (best != null && t >= found.Distance) continue;
+                found = SurfaceHit.On(SurfaceSource.Extension, ray, point, p.normal);
+                best = p;
+            }
+            return best;
         }
 
         /// <summary>
@@ -565,6 +617,63 @@ namespace GeoART.ARBoard
                 return p;
             }
             return null;
+        }
+
+        // ---------- dev trace (PlacementTrace) ----------
+
+        /// <summary>Before corner 1: the surface under the crosshair switched (source or plane). Buffered until the tap.</summary>
+        void TraceAimChange()
+        {
+            if (_candidateSource == _tracedSource && ReferenceEquals(_candidatePlane, _tracedCandidate)) return;
+            _tracedSource = _candidateSource;
+            _tracedCandidate = _candidatePlane;
+            _trace.Line($"aim {_candidateSource} {(_vertical ? "vertical" : "horizontal")} " +
+                        $"{PlacementTrace.Hit("table", _tableHit, _tablePlane)} {PlacementTrace.Hit("wall", _wallHit, _wallPlane)}");
+        }
+
+        /// <summary>A corner tap: what it took (corner 1: the table and wall candidates it was chosen from) and the picker plane.</summary>
+        void TraceTap(bool added)
+        {
+            int corner = _picker.CornerCount + (added ? 0 : 1);
+            bool first = corner == 1;
+            string surface = first
+                ? $"source={_candidateSource} {PlacementTrace.Hit("table", _tableHit, _tablePlane)} {PlacementTrace.Hit("wall", _wallHit, _wallPlane)}"
+                : $"locked=[{PlacementTrace.Describe(_lockedPlane)}]";
+            _trace.Line($"tap corner {corner} {(added ? "added" : "rejected " + _actionIssue)} vertical={_vertical} " +
+                        $"picker n={PlacementTrace.V(_picker.PlaneNormal)} p={PlacementTrace.V(_picker.PlanePoint)} " +
+                        $"aim={PlacementTrace.V(_picker.AimPoint)} {surface}");
+            if (added)
+            {
+                _tracedLocked = _lockedPlane;
+                _tracedLockedAlive = _lockedPlane != null;
+                _tracedLockedText = PlacementTrace.Describe(_lockedPlane);
+                _tracedPickerNormal = _picker.PlaneNormal;
+            }
+            _trace.Flush();
+        }
+
+        /// <summary>While picking: the locked plane changed (merge, adoption, removed by ARKit) or the picker plane turned.</summary>
+        void TraceLockChange()
+        {
+            bool alive = _lockedPlane != null;
+            if (ReferenceEquals(_lockedPlane, _tracedLocked) && alive == _tracedLockedAlive &&
+                Vector3.Dot(_picker.PlaneNormal, _tracedPickerNormal) > s_TraceTurnCos)
+                return;
+            string from = _tracedLockedText, to = PlacementTrace.Describe(_lockedPlane);
+            _tracedLocked = _lockedPlane;
+            _tracedLockedAlive = alive;
+            _tracedLockedText = to;
+            _tracedPickerNormal = _picker.PlaneNormal;
+            TraceEvent($"lock [{from}] -> [{to}] vertical={_vertical} " +
+                       $"picker n={PlacementTrace.V(_picker.PlaneNormal)} p={PlacementTrace.V(_picker.PlanePoint)}");
+        }
+
+        void TraceEvent(string text)
+        {
+            _trace.Line(text);
+            _trace.Flush();
+            _tracedSource = SurfaceSource.None;   // the next acquire frame traces the surface under the crosshair again
+            _tracedCandidate = null;
         }
 
         bool Allowed(ARPlane plane) =>
